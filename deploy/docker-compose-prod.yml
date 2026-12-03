@@ -1,11 +1,12 @@
 # Family expense app: frontend + backend only.
-# Joins QuickDish's docker network so nginx-proxy can route family.ai-eos.it,
-# and also joins the standalone `edge` network so edge-nginx can reach the
-# same unique container names. Today's public proxy stays nginx-proxy.
-# Run from this directory: cd deploy && docker compose -f docker-compose-prod.yml up -d --build
-# Requires external networks:
-#   quickdish_default — created by the QuickDish stack
-#   edge — `docker network create edge` (must exist before this compose is merged)
+# Private compose-owned network `family_internal` (this project's default)
+# plus external `edge` so the public proxy (edge-nginx) can reach
+# cost-tracking-backend:3000 and cost-tracking-frontend:80 by those names.
+# Frontend nginx serves the SPA only (no /api proxy); the public proxy routes /api.
+# Apply with: docker compose -f docker-compose-prod.yml up -d
+# Do not run `down` or `down -v` (named volume sqlite_data must stay).
+# Requires external network:
+#   edge — `docker network create edge` (already exists in production)
 
 name: cost-tracking-family
 
@@ -46,8 +47,7 @@ volumes:
 
 networks:
   default:
-    name: quickdish_default
-    external: true
+    name: family_internal
   edge:
     name: edge
     external: true

@@ -65,6 +65,8 @@ jobs:
               exit 1
             fi
 
+            # Apply image and network changes with up -d only.
+            # Do not down / down -v: container names and sqlite_data must stay.
             if ! docker compose -f docker-compose-prod.yml up -d; then
               rollback
               exit 1

@@ -1,38 +1,38 @@
-# cost-tracking-family — VPS deploy next to QuickDish
+# cost-tracking-family — VPS deploy
 
-This app shares the QuickDish VPS edge (`nginx-proxy` on ports 80/443). It does **not** bind public ports. Traffic for **`https://family.ai-eos.it`** is routed by QuickDish nginx with **HTTP Basic Auth**. **`https://ai-eos.it`** and **`www`** are the AEOS platform.
+This app does **not** bind public ports. The public proxy (`edge-nginx`) reaches `cost-tracking-backend:3000` and `cost-tracking-frontend:80` by those unique names on the external Docker network `edge`. HTTP Basic Auth still applies at the proxy. Frontend nginx serves the SPA only; it does not proxy `/api`.
 
-Containers also join a standalone Docker network named `edge` so a future public proxy (`edge-nginx`) can reach `cost-tracking-backend:3000` and `cost-tracking-frontend:80` by those unique names. Today's routing and ports stay on `nginx-proxy`.
+App containers also join a private compose-owned network named `family_internal` (this project's default). They do **not** join the shared `quickdish_default` network.
+
+A normal `docker compose -f docker-compose-prod.yml up -d` applies compose and network membership changes (Compose recreates the app containers). Do **not** run `down` or `down -v`: container names, the named volume `sqlite_data`, and WAL SQLite files must stay.
 
 ## Prerequisites
 
-1. QuickDish production stack is already running (`quickdish_default` Docker network exists).
-2. External Docker network `edge` exists on the VPS. Create it once before this compose is merged or used in production:
+1. External Docker network `edge` exists on the VPS. Create it once before this compose is used in production:
 
    ```bash
    docker network create edge
    ```
 
-   `docker compose up` fails if `edge` is missing (`external: true`). Skip this command if the network already exists.
-3. DNS: **A** record **`family.ai-eos.it`** → same VPS IP as QuickDish. Apex **`ai-eos.it`** and **`www`** stay on that IP and serve AEOS.
-4. Docker Compose v2 on the VPS.
-5. Repo on the server next to QuickDish (or anywhere; compose only needs this project + the external networks).
+   `docker compose up` fails if `edge` is missing (`external: true`). Skip this command if the network already exists. Compose creates `family_internal` itself; do not create it by hand.
+2. DNS: **A** record **`family.ai-eos.it`** → same VPS IP as QuickDish. Apex **`ai-eos.it`** and **`www`** stay on that IP and serve AEOS.
+3. Docker Compose v2 on the VPS.
+4. Repo on the server (compose needs this project + the external `edge` network).
 
 ## Architecture
 
 ```
 Internet :80/:443
         │
-   nginx-proxy (QuickDish)          ← today's public proxy
-   edge-nginx (standalone, ready)   ← not the live edge yet
+   edge-nginx (public proxy on Docker network `edge`)
         │
-        ├── both proxies resolve unique container names
-        ├── family containers join quickdish_default AND edge
-        ├── family.ai-eos.it + Basic Auth
+        ├── resolves unique container names on `edge`
+        ├── family containers join family_internal AND edge
+        ├── family public host + Basic Auth
         │       ├── /api/ → cost-tracking-backend:3000
         │       └── /     → cost-tracking-frontend:80
-        │                   └── SQLite volume
-        └── ai-eos.it + www  → AEOS (family stays on family.ai-eos.it)
+        │                   └── SQLite volume sqlite_data
+        └── other hostnames on this proxy are out of scope for this compose
 ```
 
 ## 1 — Create Basic Auth password (QuickDish deploy)
@@ -59,12 +59,14 @@ cd /path/to/cost-tracking-family/deploy
 docker compose -f docker-compose-prod.yml up -d --build
 ```
 
-Confirm containers are on both shared networks:
+Confirm containers are on `family_internal` and `edge`, and not on the shared network:
 
 ```bash
-docker network inspect quickdish_default --format '{{range .Containers}}{{.Name}} {{end}}'
+docker network inspect family_internal --format '{{range .Containers}}{{.Name}} {{end}}'
 docker network inspect edge --format '{{range .Containers}}{{.Name}} {{end}}'
 # both should list cost-tracking-backend and cost-tracking-frontend
+docker network inspect quickdish_default --format '{{range .Containers}}{{.Name}} {{end}}'
+# must NOT list cost-tracking-backend or cost-tracking-frontend
 ```
 
 ## 3 — Enable family routing on nginx (HTTP bootstrap)
@@ -151,6 +153,8 @@ docker compose -f docker-compose-prod.yml up -d --build
 bash reload-public-proxy.sh
 ```
 
+Use `up -d` only. Do **not** `docker compose down` or `down -v`. Compose recreates the app containers when networks, images, or config change; it keeps `container_name` values and the named volume `sqlite_data`.
+
 Recreating the containers can change their IPs. Today's `nginx-proxy` family config uses a static `upstream` that caches those IPs until nginx reloads, which can 502 until then. During switch-over, unpublished `edge-nginx` may already be running while `nginx-proxy` is still live, so `reload-public-proxy.sh` reloads **each** of `nginx-proxy` and `edge-nginx` that is running (independently; a failed reload of one does not skip the other). For each running proxy it runs `nginx -t` first and only reloads if that config test passes; otherwise it logs a warning and skips that proxy. If neither is running it logs and continues. It never fails the redeploy. Automatic deploy runs the same helper after a successful `up -d`.
 
 ## Backup SQLite
@@ -166,7 +170,7 @@ docker run --rm -v cost-tracking-family_sqlite_data:/data -v "$(pwd)":/backup al
 
 | Layer | Control |
 |-------|---------|
-| Edge | Only `nginx-proxy` publishes 80/443 |
+| Edge | Public proxy on `edge` publishes 80/443; app containers do not bind public ports |
 | Access | HTTP Basic Auth on the whole family site (SPA + API) |
 | TLS | Let’s Encrypt cert for `family.ai-eos.it`. Apex cert `live/ai-eos.it/` is used by AEOS |
 | API | Swagger disabled when `NODE_ENV=production`; no mock seed data |
